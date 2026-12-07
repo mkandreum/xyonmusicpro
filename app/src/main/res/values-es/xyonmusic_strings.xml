@@ -642,4 +642,8 @@
     <string name="xyon_imported_albums">Álbumes importados</string>
     <string name="spotify_preparing_import">Preparando importación…</string>
     <string name="spotify_import_no_matches">No se encontró ninguna coincidencia reproducible para «%1$s». Tu lista existente no se ha tocado; revisa la conexión e inténtalo de nuevo.</string>
+    <string name="xyon_coverflow_hint">Mantén pulsado para abrir la funda · desliza hacia abajo para la sesión</string>
+    <string name="xyon_coverflow_play_session">Reproducir sesión (%1$d)</string>
+    <string name="xyon_coverflow_session">Sesión</string>
+    <string name="xyon_coverflow_no_tracks">No hay canciones guardadas de este disco</string>
 </resources>

@@ -27,6 +27,8 @@ import com.xyonmusic.music.utils.PlaybackLogManager
 import androidx.media3.datasource.ResolvingDataSource
 import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.datasource.cache.CacheWriter
+import androidx.media3.datasource.cache.ContentMetadata
+import androidx.media3.datasource.cache.ContentMetadataMutations
 import androidx.media3.datasource.cache.SimpleCache
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.offline.DefaultDownloadIndex
@@ -183,35 +185,28 @@ constructor(
         }
     }
 
+    // Downloads never read the player cache: playback stores Opus under the same key while a
+    // download asks for AAC, so reusing its bytes (and its stored length) produced files that mixed
+    // two formats or ended where the Opus file ended, and stopped playing at that minute.
     private val dataSourceFactory =
         ResolvingDataSource.Factory(
-            CacheDataSource
-                .Factory()
-                .setCache(playerCache)
-                .setUpstreamDataSourceFactory(
-                    DataSource.Factory {
-                        LocalOrRemoteDataSource(DefaultDataSource.Factory(appContext).createDataSource()) { ExpiredUrlGuard(
-                            HlsJoinDataSource(
-                                YTPlayerUtils.httpClient,
-                                RangedUpstreamDataSource(OkHttpDataSource.Factory(YTPlayerUtils.httpClient)),
-                            ),
-                        ) { key ->
-                            songUrlCache.remove(key.substringBefore('#')); songUrlCache.remove(key)
-                            // The retry must also move off the client whose URL was rejected.
-                            YTPlayerUtils.forceRefreshForVideo(key)
-                        } }
-                    },
-                ),
+            DataSource.Factory {
+                LocalOrRemoteDataSource(DefaultDataSource.Factory(appContext).createDataSource()) { ExpiredUrlGuard(
+                    HlsJoinDataSource(
+                        YTPlayerUtils.httpClient,
+                        RangedUpstreamDataSource(OkHttpDataSource.Factory(YTPlayerUtils.httpClient)),
+                    ),
+                ) { key ->
+                    songUrlCache.remove(key.substringBefore('#')); songUrlCache.remove(key)
+                    // The retry must also move off the client whose URL was rejected.
+                    YTPlayerUtils.forceRefreshForVideo(key)
+                } }
+            },
         ) { dataSpec ->
             val mediaId = dataSpec.key ?: error("No media id")
             // A quality upgrade is stored under "<id>#hq" and resolves the same video at the best quality.
             val videoId = mediaId.removeSuffix(UPGRADE_SUFFIX)
             val upgrade = videoId != mediaId
-
-            // Open-ended downloads must resolve beyond a cached header.
-            if (dataSpec.length >= 0 && playerCache.isCached(mediaId, dataSpec.position, dataSpec.length)) {
-                return@Factory dataSpec
-            }
 
             // Already exported (this install or an earlier one): copy that file instead of
             // fetching the song again, so it costs no data and leaves no "(1)" copy behind.
@@ -223,6 +218,7 @@ constructor(
 
             val preferAac = appContext.dataStore.get(SaveDownloadsToMusicFolderKey, true)
             val playbackData = resolvePlaybackData(videoId, preferAac, if (upgrade) AudioQuality.HIGH else audioQuality)
+            ensureSameFormat(mediaId, playbackData)
             // The stored format and song row keep describing the current copy until the upgrade completes.
             if (upgrade) pendingUpgrades[videoId] = formatEntity(videoId, playbackData)
             else saveResolvedMetadata(mediaId, playbackData)
@@ -234,6 +230,37 @@ constructor(
             songUrlCache[mediaId] = streamUrl to System.currentTimeMillis() + lifetimeMs
             dataSpec.withStream(streamUrl)
         }
+
+    /**
+     * A resumed download must continue the same file. A retry can land on another client that
+     * serves another format (Opus instead of AAC, another bitrate); appending its bytes after the
+     * ones already saved gives a file that breaks, or ends early, at the minute where it resumed.
+     * The format of the bytes in the cache is kept in its metadata; on a change the partial copy is
+     * dropped and the next retry starts the song again from the beginning.
+     */
+    private fun ensureSameFormat(key: String, playbackData: YTPlayerUtils.PlaybackData) {
+        if (playbackData.isHlsStream || playbackData.isDashStream || playbackData.isTidalStream) return
+        val format = playbackData.format
+        val signature = "${format.itag}:${format.contentLength ?: 0L}"
+        val stored = downloadCache.getContentMetadata(key).get(FORMAT_METADATA_KEY, null as String?)
+        val hasBytes = downloadCache.getCachedBytes(key, 0, Long.MAX_VALUE) > 0
+        if (stored == null || !hasBytes) {
+            downloadCache.applyContentMetadataMutations(
+                key,
+                ContentMetadataMutations().set(FORMAT_METADATA_KEY, signature).remove(ContentMetadata.KEY_CONTENT_LENGTH),
+            )
+            return
+        }
+        if (stored == signature) return
+        Timber.w("Download %s changed format %s -> %s; restarting it", key, stored, signature)
+        songUrlCache.remove(key)
+        downloadCache.removeResource(key)
+        downloadCache.applyContentMetadataMutations(
+            key,
+            ContentMetadataMutations().remove(FORMAT_METADATA_KEY).remove(ContentMetadata.KEY_CONTENT_LENGTH),
+        )
+        throw java.io.IOException("El formato cambió a mitad de la descarga; se vuelve a empezar")
+    }
 
     private fun resolvePlaybackData(
         mediaId: String,
@@ -786,6 +813,9 @@ internal class ExpiredUrlGuard(
         throw error
     }
 }
+
+/** Download-cache metadata holding "itag:contentLength" of the bytes saved so far. */
+private const val FORMAT_METADATA_KEY = "xm-format"
 
 /** Cache key suffix for a quality-upgrade copy of a download. */
 const val UPGRADE_SUFFIX = "#hq"

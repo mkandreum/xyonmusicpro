@@ -1147,6 +1147,13 @@ private fun AppleSongList(
                     navController.navigate(albumRoute(album.albumId, album.art))
                 },
                 fullScreen = true,
+                loadTracks = { index ->
+                    val albumId = coverAlbums[index].albumId
+                    allSongs.filter { (it.album?.id ?: it.song.albumId) == albumId }
+                },
+                onPlay = { queueTitle, list, start ->
+                    playerConnection?.playQueue(ListQueue(title = queueTitle, items = list.map(Song::toMediaItem), startIndex = start))
+                },
             )
             CoverFlowCloseButton(
                 modifier = Modifier.align(Alignment.TopStart).padding(start = 16.dp, top = 12.dp),

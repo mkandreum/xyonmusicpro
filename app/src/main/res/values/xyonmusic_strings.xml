@@ -1437,4 +1437,8 @@
     <string name="jam_host_only_desc">Guests listen along but cannot pause, skip or change the queue.</string>
     <string name="jam_view_only">The host has turned off playback controls for guests.</string>
     <string name="jam_leave">Leave party</string>
+    <string name="xyon_coverflow_hint">Hold to open the sleeve · pull down to add it to a session</string>
+    <string name="xyon_coverflow_play_session">Play session (%1$d)</string>
+    <string name="xyon_coverflow_session">Session</string>
+    <string name="xyon_coverflow_no_tracks">No songs saved from this record</string>
 </resources>

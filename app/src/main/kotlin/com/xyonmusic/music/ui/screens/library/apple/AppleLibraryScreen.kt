@@ -166,6 +166,8 @@ fun AppleLibraryScreen(
     val needsAccess = localOnly && !permission.granted
     LaunchedEffect(permission.granted) { if (permission.granted) viewModel.scanDevice() }
     val colors = IosTheme.colors
+    val database = LocalDatabase.current.get()
+    val playerConnection = LocalPlayerConnection.current
 
     val open: (LocalItem) -> Unit = { item ->
         when (item) {
@@ -201,6 +203,18 @@ fun AppleLibraryScreen(
                     entries = entries.map { it.first },
                     onOpen = { i -> open(entries[i].second) },
                     fullScreen = true,
+                    loadTracks = { i ->
+                        withContext(Dispatchers.IO) {
+                            when (val item = entries[i].second) {
+                                is Album -> database.albumSongs(item.id).first()
+                                is Playlist -> database.playlistSongs(item.id).first().map { it.song }
+                                else -> emptyList()
+                            }
+                        }
+                    },
+                    onPlay = { queueTitle, list, start ->
+                        playerConnection?.playQueue(ListQueue(title = queueTitle, items = list.map(Song::toMediaItem), startIndex = start))
+                    },
                 )
             }
         }
