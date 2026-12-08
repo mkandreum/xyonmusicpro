@@ -499,6 +499,12 @@ object YTPlayerUtils {
                 )) {
                 BotDetectionMitigator.rotateGuestSession()
             }
+            // Clients skipped after a 403 may be the only ones this network can play from (a
+            // bot-flagged IP leaves VISIONOS alone): the retry gives them another chance instead of
+            // failing with every client spent.
+            if (rejectedClients.remove(videoId.substringBefore('#')) != null) {
+                PlaybackLogManager.log(PlaybackLogLevel.INFO, "Retrying with skipped clients", "Video: $videoId")
+            }
             val retryResult = resolvePlaybackData(videoId, playlistId, audioQuality, connectivityManager, preferAac)
             return retryResult
         }

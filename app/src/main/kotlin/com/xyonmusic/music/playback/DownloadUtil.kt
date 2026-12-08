@@ -196,10 +196,17 @@ constructor(
                         YTPlayerUtils.httpClient,
                         RangedUpstreamDataSource(OkHttpDataSource.Factory(YTPlayerUtils.httpClient)),
                     ),
-                ) { key ->
+                ) { key, code ->
                     songUrlCache.remove(key.substringBefore('#')); songUrlCache.remove(key)
-                    // The retry must also move off the client whose URL was rejected.
-                    YTPlayerUtils.forceRefreshForVideo(key)
+                    if (code == 416) {
+                        // The saved bytes do not fit the file the URL points at (another format, or
+                        // a resume past its end): the client is fine, the partial copy is not.
+                        Timber.w("Download %s: range not satisfiable; restarting it", key)
+                        dropPartial(key)
+                    } else {
+                        // The retry must also move off the client whose URL was rejected.
+                        YTPlayerUtils.forceRefreshForVideo(key)
+                    }
                 } }
             },
         ) { dataSpec ->
@@ -244,22 +251,33 @@ constructor(
         val signature = "${format.itag}:${format.contentLength ?: 0L}"
         val stored = downloadCache.getContentMetadata(key).get(FORMAT_METADATA_KEY, null as String?)
         val hasBytes = downloadCache.getCachedBytes(key, 0, Long.MAX_VALUE) > 0
-        if (stored == null || !hasBytes) {
-            downloadCache.applyContentMetadataMutations(
-                key,
-                ContentMetadataMutations().set(FORMAT_METADATA_KEY, signature).remove(ContentMetadata.KEY_CONTENT_LENGTH),
-            )
+        // The file's real length lets the download stop exactly at its end; without it a resume
+        // that already has every byte asks for the range after the end and gets a 416.
+        val length = format.contentLength?.takeIf { it > 0 }
+        fun describe() = ContentMetadataMutations().set(FORMAT_METADATA_KEY, signature).apply {
+            if (length != null) ContentMetadataMutations.setContentLength(this, length) else remove(ContentMetadata.KEY_CONTENT_LENGTH)
+        }
+        if (!hasBytes) {
+            downloadCache.applyContentMetadataMutations(key, describe())
             return
         }
-        if (stored == signature) return
+        if (stored == signature) {
+            downloadCache.applyContentMetadataMutations(key, describe())
+            return
+        }
+        // Bytes of another format, or saved by an older version that did not record theirs.
         Timber.w("Download %s changed format %s -> %s; restarting it", key, stored, signature)
+        dropPartial(key)
+        throw java.io.IOException("El formato cambió a mitad de la descarga; se vuelve a empezar")
+    }
+
+    private fun dropPartial(key: String) {
         songUrlCache.remove(key)
         downloadCache.removeResource(key)
         downloadCache.applyContentMetadataMutations(
             key,
             ContentMetadataMutations().remove(FORMAT_METADATA_KEY).remove(ContentMetadata.KEY_CONTENT_LENGTH),
         )
-        throw java.io.IOException("El formato cambió a mitad de la descarga; se vuelve a empezar")
     }
 
     private fun resolvePlaybackData(
@@ -791,7 +809,7 @@ private const val URL_EXPIRY_MARGIN_MS = 10 * 60 * 1000L
 @UnstableApi
 internal class ExpiredUrlGuard(
     private val upstream: DataSource,
-    private val onRejected: (String) -> Unit,
+    private val onRejected: (key: String, code: Int) -> Unit,
 ) : DataSource by upstream {
     private var key: String? = null
 
@@ -809,7 +827,7 @@ internal class ExpiredUrlGuard(
             .filterIsInstance<androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException>()
             .firstOrNull()?.responseCode
         // 416: the URL's range does not fit the file it points at, so it can never succeed either.
-        if (code == 403 || code == 410 || code == 416) key?.let(onRejected)
+        if (code == 403 || code == 410 || code == 416) key?.let { onRejected(it, code) }
         throw error
     }
 }
